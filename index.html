@@ -20,6 +20,11 @@
 
   .panel { position: sticky; top: 0; background: var(--bg); padding: 12px 0 10px; z-index: 1; border-bottom: 1px solid var(--card); }
   h1 { font-size: 20px; margin: 0 0 10px; }
+  #catalog { padding-top: 16px; }
+  #catalog ul { list-style: none; padding: 0; }
+  #catalog li + li { margin-top: 8px; }
+  #catalog a, #back-to-songs { display: inline-block; color: inherit; padding: 8px 12px; border-radius: 10px; background: var(--card); }
+  #back-to-songs { margin-bottom: 10px; font-size: 14px; }
   .row { display: grid; gap: 6px; margin-bottom: 8px; }
   .tracks { grid-template-columns: repeat(3, 1fr); }
   .speeds { grid-template-columns: repeat(6, 1fr); }
@@ -54,8 +59,15 @@
   <div class="err" id="err"></div>
 </div>
 
+<main id="catalog" hidden>
+  <h1 id="catalog-title">Песни для разучивания</h1>
+  <p id="catalog-message" hidden></p>
+  <ul id="song-list"></ul>
+</main>
+
 <main id="app" hidden>
   <div class="panel">
+    <a id="back-to-songs" href="?group=middle">Все песни группы</a>
     <h1 id="title"></h1>
     <div class="label">Дорожка</div>
     <div class="row tracks" id="tracks">
@@ -79,15 +91,26 @@
 <audio id="audio" preload="auto"></audio>
 
 <script>
-// Песни: папка в songs/ с plus.mp3, minus.mp3, vocal.mp3 и song.json.
-// Пока песня одна — открывается сразу; ?song=slug выбирает другую.
-const SONGS = ['kryuk-botsman'];
+// Ссылка с ?group открывает каталог группы, &song — песню из этого каталога.
+// У прежних ссылок без ?group остаётся каталог средней группы.
+const CATALOGS = {
+  senior: { title: 'Старшая группа', songs: [
+    { slug: 'formula-chasovshchika', title: 'Формула Часовщика' },
+  ] },
+  middle: { title: 'Средняя группа', songs: [
+    { slug: 'kryuk-botsman', title: 'Крюк и Боцман в стихах' },
+  ] },
+  adult: { title: 'Взрослая группа', songs: [] },
+};
 // SHA-256 пароля. Защита символическая: файлы доступны по прямой ссылке.
 const PASS_HASH = '026ad9b14a7453b7488daa0c6acbc258b1506f52c441c7c465474c1a564394ff';
 const SPEEDS = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
 
 const q = new URLSearchParams(location.search);
-const slug = SONGS.includes(q.get('song')) ? q.get('song') : SONGS[0];
+const group = q.get('group') ?? 'middle';
+const catalog = Object.hasOwn(CATALOGS, group) ? CATALOGS[group] : null;
+const requestedSong = q.get('song') ?? (q.has('group') ? null : 'kryuk-botsman');
+const selectedSong = catalog?.songs.find(entry => entry.slug === requestedSong);
 const EDIT = q.has('edit');
 const $ = id => document.getElementById(id);
 const audio = $('audio');
@@ -113,7 +136,7 @@ const fmt = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2,
 function setTrack(name) {
   const t = audio.currentTime, playing = !audio.paused;
   track = name;
-  audio.src = `songs/${slug}/${name}.mp3`;
+  audio.src = `songs/${selectedSong.slug}/${name}.mp3`;
   audio.addEventListener('loadedmetadata', () => {
     audio.currentTime = t;
     audio.playbackRate = rate;
@@ -183,8 +206,48 @@ function highlight() {
   if (i >= 0) items[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
+function catalogUrl(slug) {
+  const params = new URLSearchParams({ group });
+  if (slug) params.set('song', slug);
+  if (EDIT) params.set('edit', '');
+  return `?${params}`;
+}
+
+function showCatalog(message) {
+  if (catalog) {
+    $('catalog-title').textContent = `Песни для разучивания · ${catalog.title}`;
+    for (const entry of catalog.songs) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = catalogUrl(entry.slug);
+      link.textContent = entry.title;
+      item.append(link);
+      $('song-list').append(item);
+    }
+  }
+  if (message) {
+    $('catalog-message').textContent = message;
+    $('catalog-message').hidden = false;
+  }
+  document.title = $('catalog-title').textContent;
+  $('catalog').hidden = false;
+}
+
 async function start() {
-  song = await (await fetch(`songs/${slug}/song.json`)).json();
+  if (!catalog) return showCatalog('Такой группы нет.');
+  if (!selectedSong) {
+    const message = requestedSong !== null ? 'Песня недоступна в этом разделе.' :
+      catalog.songs.length ? '' : 'В этом разделе пока нет песен.';
+    return showCatalog(message);
+  }
+  try {
+    const response = await fetch(`songs/${selectedSong.slug}/song.json`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    song = await response.json();
+  } catch {
+    return showCatalog('Не удалось загрузить песню.');
+  }
+  $('back-to-songs').href = catalogUrl();
   document.title = song.title;
   $('title').textContent = song.title;
   lines = song.lines;
