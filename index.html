@@ -30,9 +30,17 @@
   .time { font-variant-numeric: tabular-nums; font-size: 14px; color: var(--mute); text-align: center; }
   input[type=range] { width: 100%; accent-color: var(--acc); }
   .label { font-size: 13px; color: var(--mute); margin: 2px 0 4px; }
+  .repeat { grid-template-columns: repeat(2, 1fr); margin: 4px 0 0; }
+  .repeat button { font-size: 15px; }
+  .repeat button.on { color: var(--bg); }
+  .repeat button:disabled { opacity: 0.55; cursor: default; }
+  #repeat-status { margin: 0; font-size: 14px; }
+  #repeat-status:not(:empty) { margin-top: 4px; }
 
   #lyrics { list-style: none; margin: 8px 0 0; padding: 0; }
-  #lyrics li { display: grid; grid-template-columns: 48px 1fr; gap: 8px; padding: 8px 6px; border-radius: 10px; cursor: pointer; }
+  #lyrics li { border-radius: 10px; }
+  #lyrics .line { display: grid; grid-template-columns: 48px 1fr; align-items: start; gap: 8px; width: 100%; padding: 8px 6px; border-radius: 10px; background: transparent; text-align: left; }
+  #lyrics li.in-loop .line { box-shadow: inset 3px 0 var(--acc); }
   #lyrics li.gap { margin-top: 18px; }
   #lyrics li.cur { background: var(--hl); }
   #lyrics .t { font-size: 13px; color: var(--mute); font-variant-numeric: tabular-nums; padding-top: 3px; }
@@ -41,7 +49,7 @@
   #lyrics .who { display: block; font-size: 13px; font-weight: 600; color: var(--acc); }
   #lyrics li.note .x { font-style: italic; color: var(--mute); }
   #lyrics li.unsure .t { color: var(--acc); }
-  #lyrics .set { grid-column: 2; justify-self: start; padding: 4px 10px; font-size: 13px; }
+  #lyrics .set { margin: 0 0 8px 62px; padding: 4px 10px; font-size: 13px; }
   #out { width: 100%; height: 160px; margin-top: 16px; font: 12px monospace; }
   [hidden] { display: none !important; }
 </style>
@@ -55,7 +63,7 @@
 </main>
 
 <main id="app" hidden>
-  <div class="panel">
+  <div class="panel" id="player-panel">
     <a id="back-to-songs" href="?group=middle">Все песни группы</a>
     <h1 id="title"></h1>
     <div class="label">Дорожка</div>
@@ -72,6 +80,11 @@
       <div class="time" id="time">0:00</div>
     </div>
     <input type="range" id="seek" min="0" max="0" step="0.1" value="0" aria-label="Перемотка">
+    <div class="row repeat" id="repeat-controls">
+      <button id="repeat-track" aria-pressed="false">Повтор трека</button>
+      <button id="repeat-lines" aria-pressed="false">Повтор строк</button>
+    </div>
+    <p id="repeat-status" role="status"></p>
   </div>
   <ol id="lyrics"></ol>
   <textarea id="out" hidden readonly></textarea>
@@ -104,6 +117,8 @@ const EDIT = q.has('edit');
 const $ = id => document.getElementById(id);
 const audio = $('audio');
 let song, lines = [], track = 'plus', rate = 1, cur = -1;
+// null — повтор строк выключен, массив — выбранные границы по порядку.
+let loopSelection = null, loopRange = null, loopFrame = 0;
 
 const fmt = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
@@ -125,9 +140,75 @@ function setRate(r) {
   for (const b of $('speeds').children) b.classList.toggle('on', +b.dataset.rate === r);
 }
 
-function jump(t) {
+function seekTo(t) {
+  if (loopRange && (t < loopRange.start || t >= loopRange.end)) setLoopSelection(null);
   audio.currentTime = Math.max(0, t);
+}
+
+function jump(t) {
+  seekTo(t);
   audio.play();
+}
+
+function setLoopSelection(selection) {
+  loopSelection = selection;
+  loopRange = null;
+  if (selection?.length === 2) {
+    const [first, last] = selection;
+    const start = lines[first].t;
+    // У строк есть только начало. Конец фрагмента — начало следующей строки.
+    const lastTime = Math.max(start, lines[last].t);
+    const next = lines.slice(last + 1).find(line => Number.isFinite(line.t) && line.t > lastTime);
+    loopRange = { start, end: next?.t ?? Infinity };
+  }
+
+  for (const [id, active] of [['repeat-track', audio.loop], ['repeat-lines', selection !== null]]) {
+    const button = $(id);
+    button.classList.toggle('on', active);
+    button.setAttribute('aria-pressed', active);
+  }
+  let message = '';
+  if (loopRange) {
+    const { start, end } = loopRange;
+    message = Number.isFinite(end) ? `Повтор ${fmt(start)}–${fmt(end)}` : `Повтор с ${fmt(start)} до конца`;
+  } else if (selection) {
+    message = selection.length ? 'Нажмите последнюю строку или ту же для повтора одной.' : 'Нажмите первую строку.';
+  }
+  $('repeat-status').textContent = message;
+
+  const first = selection?.[0] ?? -1;
+  const last = selection?.[1] ?? first;
+  Array.from($('lyrics').children).forEach((li, i) => {
+    li.classList.toggle('in-loop', first <= i && i <= last);
+  });
+  watchLoop();
+}
+
+function chooseLine(i) {
+  if (!loopSelection || loopRange) {
+    jump(lines[i].t);
+  } else if (!loopSelection.length) {
+    setLoopSelection([i]);
+  } else {
+    const [anchor] = loopSelection;
+    setLoopSelection([Math.min(anchor, i), Math.max(anchor, i)]);
+    jump(loopRange.start);
+  }
+}
+
+function rewindLoop() {
+  if (!loopRange || audio.paused || audio.seeking) return;
+  const { start, end } = loopRange;
+  if (end < audio.duration && audio.currentTime >= end) audio.currentTime = start;
+}
+
+function watchLoop() {
+  if (loopFrame || !loopRange || audio.paused) return;
+  loopFrame = requestAnimationFrame(() => {
+    loopFrame = 0;
+    rewindLoop();
+    watchLoop();
+  });
 }
 
 function renderLyrics() {
@@ -137,7 +218,11 @@ function renderLyrics() {
     const li = document.createElement('li');
     li.className = [l.gap && 'gap', l.part && 'part', EDIT && l.unsure && 'unsure', l.note && 'note'].filter(Boolean).join(' ');
     if (l.part) li.dataset.part = l.part;
-    li.innerHTML = `<span class="t"></span><span class="x"></span>`;
+    const timed = Number.isFinite(l.t);
+    const line = document.createElement(timed ? 'button' : 'div');
+    line.className = 'line';
+    line.innerHTML = `<span class="t"></span><span class="x"></span>`;
+    li.append(line);
     li.querySelector('.t').textContent = l.t == null ? '—' : fmt(l.t);
     li.querySelector('.x').textContent = l.text;
     // имя поющего — там, где голос сменился
@@ -147,7 +232,7 @@ function renderLyrics() {
       w.textContent = l.who;
       li.querySelector('.x').prepend(w);
     }
-    li.onclick = () => { if (lines[i].t != null) jump(lines[i].t); };
+    if (timed) line.onclick = () => chooseLine(i);
     if (EDIT) {
       const b = document.createElement('button');
       b.className = 'set';
@@ -156,12 +241,14 @@ function renderLyrics() {
         e.stopPropagation();
         lines[i].t = Math.round(audio.currentTime * 10) / 10;
         delete lines[i].unsure;
+        if (loopSelection) setLoopSelection(null);
         renderLyrics();
       };
       li.append(b);
     }
     ol.append(li);
   });
+  $('repeat-lines').disabled = !lines.some(line => Number.isFinite(line.t));
   if (EDIT) {
     $('out').hidden = false;
     $('out').value = JSON.stringify({ ...song, lines }, null, 1);
@@ -172,12 +259,14 @@ function renderLyrics() {
 function highlight() {
   const t = audio.currentTime;
   let i = -1;
-  for (let k = 0; k < lines.length; k++) if (lines[k].t != null && lines[k].t <= t + 0.15) i = k;
+  const first = loopRange ? loopSelection[0] : 0;
+  const end = loopRange ? loopSelection[1] + 1 : lines.length;
+  for (let k = first; k < end; k++) if (lines[k].t != null && lines[k].t <= t + 0.15) i = k;
   if (i === cur) return;
   cur = i;
   const items = $('lyrics').children;
   for (let k = 0; k < items.length; k++) items[k].classList.toggle('cur', k === i);
-  if (i >= 0) items[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (i >= 0 && (!loopSelection || loopRange)) items[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
 function catalogUrl(slug) {
@@ -238,14 +327,27 @@ async function start() {
   }
   for (const b of $('tracks').children) b.onclick = () => setTrack(b.dataset.track);
   $('play').onclick = () => audio.paused ? audio.play() : audio.pause();
-  $('back').onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 5); };
-  $('seek').oninput = e => { audio.currentTime = +e.target.value; };
+  $('back').onclick = () => seekTo(audio.currentTime - 5);
+  $('seek').oninput = e => seekTo(+e.target.value);
+  $('repeat-track').onclick = () => {
+    audio.loop = !audio.loop;
+    setLoopSelection(null);
+  };
+  $('repeat-lines').onclick = () => {
+    audio.loop = false;
+    setLoopSelection(loopSelection ? null : []);
+  };
 
   audio.preservesPitch = true;
   audio.onplay = () => { $('play').textContent = '❚❚'; };
   audio.onpause = () => { $('play').textContent = '▶'; };
+  audio.onplaying = watchLoop;
+  audio.onended = () => {
+    if (audio.ended && loopRange && loopRange.start < audio.duration) jump(loopRange.start);
+  };
   audio.ondurationchange = () => { $('seek').max = audio.duration || 0; };
   audio.ontimeupdate = () => {
+    rewindLoop();
     $('seek').value = audio.currentTime;
     $('time').textContent = fmt(audio.currentTime);
     highlight();
@@ -255,6 +357,10 @@ async function start() {
   setTrack('plus');
   setRate(1);
   $('app').hidden = false;
+  const panel = $('player-panel');
+  new ResizeObserver(() => {
+    document.documentElement.style.scrollPaddingTop = `${panel.offsetHeight}px`;
+  }).observe(panel);
 }
 
 start();
